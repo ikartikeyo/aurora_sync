@@ -2,6 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import { AudioEngine } from './AudioEngine';
 import type { Track, Receiver, RoomState, ChannelType } from './types';
 
+const BACKEND_URL = import.meta.env.PROD 
+  ? 'https://aurora-backend-a2n7.onrender.com' 
+  : ''; // relative path proxied in dev
+
+const WS_BACKEND_URL = import.meta.env.PROD 
+  ? 'wss://aurora-backend-a2n7.onrender.com/socket' 
+  : null; // dynamic fallback in dev
+
 export default function App() {
   // App Shell States
   const [role, setRole] = useState<'select' | 'host' | 'receiver'>('select');
@@ -176,8 +184,7 @@ export default function App() {
     setError(null);
 
     const loc = window.location;
-    const protocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${loc.host}/socket`;
+    const wsUrl = WS_BACKEND_URL || `${loc.protocol === 'https:' ? 'wss:' : 'ws:'}//${loc.host}/socket`;
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
@@ -247,7 +254,7 @@ export default function App() {
           setIsDiscoverable(false); // turn off discoverable on pair success
           
           if (data.state.track) {
-            audioEngineRef.current?.setTrack(`/api/stream?url=${encodeURIComponent(data.state.track.url)}`);
+            audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(data.state.track.url)}`);
             startVisualizer();
           }
 
@@ -326,7 +333,7 @@ export default function App() {
             lastUpdated: Date.now()
           }));
           setPlaybackTime(0);
-          audioEngineRef.current?.setTrack(`/api/stream?url=${encodeURIComponent(data.track.url)}`);
+          audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(data.track.url)}`);
           startVisualizer();
           break;
 
@@ -569,11 +576,11 @@ export default function App() {
     try {
       let endpoint = '';
       if (linkInput.includes('spotify.com')) {
-        endpoint = `/api/spotify?url=${encodeURIComponent(linkInput)}`;
+        endpoint = `${BACKEND_URL}/api/spotify?url=${encodeURIComponent(linkInput)}`;
       } else if (linkInput.includes('youtube.com') || linkInput.includes('youtu.be')) {
-        endpoint = `/api/search?q=${encodeURIComponent(linkInput)}`;
+        endpoint = `${BACKEND_URL}/api/search?q=${encodeURIComponent(linkInput)}`;
       } else {
-        endpoint = `/api/search?q=${encodeURIComponent(linkInput)}`;
+        endpoint = `${BACKEND_URL}/api/search?q=${encodeURIComponent(linkInput)}`;
       }
 
       const res = await fetch(endpoint);
@@ -608,7 +615,7 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`);
+      const res = await fetch(`${BACKEND_URL}/api/search?q=${encodeURIComponent(searchQuery)}`);
       const data = await res.json();
       if (data.error) {
         setError(data.error);
