@@ -62,6 +62,7 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [playbackTime, setPlaybackTime] = useState<number>(0);
+  const [audioActivated, setAudioActivated] = useState<boolean>(false);
 
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
@@ -72,6 +73,14 @@ export default function App() {
   const scanIntervalRef = useRef<any>(null);
   const visualizerAnimRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const roleRef = useRef<'select' | 'host' | 'receiver'>(role);
+  const roomStateRef = useRef<RoomState>(roomState);
+  const audioActivatedRef = useRef<boolean>(audioActivated);
+
+  // Keep refs in sync with state
+  useEffect(() => { roleRef.current = role; }, [role]);
+  useEffect(() => { roomStateRef.current = roomState; }, [roomState]);
+  useEffect(() => { audioActivatedRef.current = audioActivated; }, [audioActivated]);
 
   // Sync Timer for local progress bar
   useEffect(() => {
@@ -216,15 +225,59 @@ export default function App() {
     return (match && match[2].length === 11) ? match[2] : null;
   };
 
-  const loadYouTubePlayer = (videoId: string) => {
+  const activateAudioSystem = () => {
+    // 1. Initialize and resume Web Audio Context
+    audioEngineRef.current?.init();
+    const audio = audioEngineRef.current?.getAudioElement();
+    if (audio) {
+      audio.play().catch(() => {});
+      audio.pause();
+    }
+
+    // 2. Unmute and unlock the YouTube Player inside this user gesture handler
     if (ytPlayerRef.current) {
       try {
+        ytPlayerRef.current.unMute();
+        ytPlayerRef.current.setVolume(100);
+        
+        if (roomStateRef.current.playing) {
+          ytPlayerRef.current.playVideo();
+        } else {
+          ytPlayerRef.current.playVideo();
+          setTimeout(() => {
+            ytPlayerRef.current.pauseVideo();
+          }, 150);
+        }
+      } catch (e) {
+        console.warn('Error unlocking YT player:', e);
+      }
+    }
+
+    setAudioActivated(true);
+  };
+
+  const loadYouTubePlayer = (videoId: string) => {
+    if (ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === 'function') {
+      try {
+        // Load video muted by default if the user hasn't activated the audio system yet
+        if (!audioActivatedRef.current) {
+          ytPlayerRef.current.mute();
+        } else {
+          ytPlayerRef.current.unMute();
+          ytPlayerRef.current.setVolume(100);
+        }
         ytPlayerRef.current.loadVideoById(videoId);
         ytPlayerRef.current.pauseVideo();
         return;
       } catch (e) {
         console.warn('Failed to load video by id, recreating player', e);
       }
+    }
+
+    // Recreate the placeholder div inside its wrapper container to ensure it exists
+    const container = document.getElementById('yt-player-container');
+    if (container) {
+      container.innerHTML = '<div id="yt-player-placeholder"></div>';
     }
 
     const createPlayer = () => {
@@ -237,7 +290,8 @@ export default function App() {
         ytPlayerRef.current = new (window as any).YT.Player('yt-player-placeholder', {
           videoId: videoId,
           playerVars: {
-            autoplay: 0,
+            autoplay: 1, // autoplay: 1 to start buffering
+            mute: audioActivatedRef.current ? 0 : 1, // mute if not activated to avoid autoplay block
             controls: 0,
             disablekb: 1,
             fs: 0,
@@ -248,8 +302,16 @@ export default function App() {
           events: {
             onReady: (event: any) => {
               console.log('YT Player ready');
-              if (roomState.playing) {
+              if (audioActivatedRef.current) {
+                event.target.unMute();
+                event.target.setVolume(100);
+              } else {
+                event.target.mute();
+              }
+              if (roomStateRef.current.playing) {
                 event.target.playVideo();
+              } else {
+                event.target.pauseVideo();
               }
             }
           }
@@ -414,7 +476,7 @@ export default function App() {
 
         // Pairing Success notifications
         case 'pair_success':
-          if (role === 'host') {
+          if (roleRef.current === 'host') {
             setPairingLoading(null);
           } else {
             setPairingTarget(null);
@@ -423,7 +485,7 @@ export default function App() {
           break;
 
         case 'pair_declined':
-          if (role === 'host') {
+          if (roleRef.current === 'host') {
             setPairingLoading(null);
             alert(`${data.deviceName} declined the pairing request.`);
           }
@@ -474,8 +536,8 @@ export default function App() {
             lastUpdated: data.serverTimestamp
           }));
           
-          if (roomState.track) {
-            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+          if (roomStateRef.current.track) {
+            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
             if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
               try {
                 const nowServerTime = Date.now() + rttOffsetRef.current;
@@ -493,8 +555,8 @@ export default function App() {
         case 'pause':
           setRoomState(prev => ({ ...prev, playing: false, currentTime: data.currentTime }));
           
-          if (roomState.track) {
-            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+          if (roomStateRef.current.track) {
+            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
             if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
               try {
                 ytPlayerRef.current.pauseVideo();
@@ -512,8 +574,8 @@ export default function App() {
             lastUpdated: data.serverTimestamp
           }));
           
-          if (roomState.track) {
-            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+          if (roomStateRef.current.track) {
+            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
             if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
               try {
                 ytPlayerRef.current.seekTo(data.currentTime, true);
@@ -863,6 +925,29 @@ export default function App() {
           </button>
         )}
       </header>
+
+      {connected && !audioActivated && (
+        <div className="glass-panel" style={{
+          padding: '1rem',
+          marginBottom: '2rem',
+          background: 'rgba(0, 242, 254, 0.05)',
+          borderColor: 'var(--accent-cyan)',
+          borderRadius: '12px',
+          textAlign: 'center',
+          boxShadow: 'var(--neon-cyan-glow)',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: '1rem'
+        }}>
+          <span style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--accent-cyan)' }}>
+            🔊 Browser Audio System in Standby
+          </span>
+          <button className="btn-primary" onClick={activateAudioSystem} style={{ padding: '0.4rem 1.2rem', fontSize: '0.85rem' }}>
+            Activate Speaker
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="glass-panel" style={{ padding: '1rem 1.5rem', marginBottom: '2rem', borderColor: 'var(--accent-pink)', background: 'rgba(247,37,133,0.05)', color: 'var(--accent-pink)', borderRadius: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1321,7 +1406,7 @@ export default function App() {
       </footer>
 
       {/* Hidden YouTube Iframe Player container */}
-      <div style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0.001, pointerEvents: 'none', overflow: 'hidden', top: '-10px', left: '-10px' }}>
+      <div id="yt-player-container" style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0.001, pointerEvents: 'none', overflow: 'hidden', top: '-10px', left: '-10px' }}>
         <div id="yt-player-placeholder"></div>
       </div>
     </div>
