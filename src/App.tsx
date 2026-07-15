@@ -66,6 +66,7 @@ export default function App() {
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
   const audioEngineRef = useRef<AudioEngine | null>(null);
+  const ytPlayerRef = useRef<any>(null);
   const rttOffsetRef = useRef<number>(0);
   const pingIntervalRef = useRef<any>(null);
   const scanIntervalRef = useRef<any>(null);
@@ -75,28 +76,29 @@ export default function App() {
   // Sync Timer for local progress bar
   useEffect(() => {
     let timer: any;
-    if (roomState.playing) {
-      timer = setInterval(() => {
-        if (role === 'host') {
-          setPlaybackTime(prev => {
-            const next = prev + 1;
-            return roomState.track && next > roomState.track.duration ? roomState.track.duration : next;
-          });
-        } else {
-          const audio = audioEngineRef.current?.getAudioElement();
-          if (audio) {
-            setPlaybackTime(audio.currentTime);
-          }
-        }
-      }, 250);
-    } else {
+    timer = setInterval(() => {
       const audio = audioEngineRef.current?.getAudioElement();
-      if (audio) {
+      if (audio && !isNaN(audio.duration)) {
         setPlaybackTime(audio.currentTime);
-      } else {
+        // Dynamically update track duration in roomState if it is 0/unknown
+        if (roomState.track && roomState.track.duration === 0 && audio.duration > 0) {
+          setRoomState(prev => prev.track ? {
+            ...prev,
+            track: { ...prev.track, duration: audio.duration }
+          } : prev);
+        }
+      } else if (!roomState.playing) {
         setPlaybackTime(roomState.currentTime);
+      } else {
+        // Fallback progress tick if audio element is not active yet
+        setPlaybackTime(prev => {
+          if (roomState.track && prev >= roomState.track.duration) {
+            return roomState.track.duration;
+          }
+          return prev + 0.25;
+        });
       }
-    }
+    }, 250);
     return () => clearInterval(timer);
   }, [roomState.playing, role, roomState.currentTime, roomState.track]);
 
@@ -125,9 +127,18 @@ export default function App() {
     }
   }, []);
 
-  // Set up Audio Engine
+  // Set up Audio Engine and YouTube Iframe API
   useEffect(() => {
     audioEngineRef.current = new AudioEngine();
+
+    // Load YouTube API script dynamically
+    if (!(window as any).YT) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      const firstScriptTag = document.getElementsByTagName('script')[0];
+      firstScriptTag.parentNode?.insertBefore(tag, firstScriptTag);
+    }
+
     return () => {
       audioEngineRef.current?.destroy();
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
@@ -140,19 +151,40 @@ export default function App() {
   const startVisualizer = () => {
     if (visualizerAnimRef.current) cancelAnimationFrame(visualizerAnimRef.current);
     
-    const analyser = audioEngineRef.current?.getAnalyser();
     const canvas = canvasRef.current;
-    if (!analyser || !canvas) return;
+    if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const bufferLength = analyser.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
+    const isYT = roomState.track && (roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be'));
+    const analyser = !isYT ? audioEngineRef.current?.getAnalyser() : null;
+
+    let bufferLength = 64;
+    let dataArray = new Uint8Array(bufferLength);
+    if (analyser) {
+      bufferLength = analyser.frequencyBinCount;
+      dataArray = new Uint8Array(bufferLength);
+    }
 
     const draw = () => {
       visualizerAnimRef.current = requestAnimationFrame(draw);
-      analyser.getByteFrequencyData(dataArray);
+
+      if (analyser) {
+        analyser.getByteFrequencyData(dataArray);
+      } else if (roomState.playing) {
+        // Generate beautiful animated mock frequencies for YouTube playback
+        for (let i = 0; i < bufferLength; i++) {
+          const time = Date.now() * 0.003;
+          const wave = Math.sin(time + i * 0.1) * Math.cos(time * 0.5 + i * 0.05);
+          dataArray[i] = Math.max(5, Math.floor((wave + 1) * 70 + Math.random() * 20));
+        }
+      } else {
+        // Flat line/idle wave
+        for (let i = 0; i < bufferLength; i++) {
+          dataArray[i] = 5;
+        }
+      }
 
       ctx.fillStyle = 'rgba(11, 15, 25, 0.2)';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -176,6 +208,103 @@ export default function App() {
     };
 
     draw();
+  };
+
+  const getYouTubeId = (url: string) => {
+    const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
+    const match = url.match(regExp);
+    return (match && match[2].length === 11) ? match[2] : null;
+  };
+
+  const loadYouTubePlayer = (videoId: string) => {
+    if (ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.loadVideoById(videoId);
+        ytPlayerRef.current.pauseVideo();
+        return;
+      } catch (e) {
+        console.warn('Failed to load video by id, recreating player', e);
+      }
+    }
+
+    const createPlayer = () => {
+      if (!(window as any).YT || !(window as any).YT.Player) {
+        setTimeout(createPlayer, 100);
+        return;
+      }
+
+      try {
+        ytPlayerRef.current = new (window as any).YT.Player('yt-player-placeholder', {
+          videoId: videoId,
+          playerVars: {
+            autoplay: 0,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            rel: 0,
+            showinfo: 0,
+            iv_load_policy: 3
+          },
+          events: {
+            onReady: (event: any) => {
+              console.log('YT Player ready');
+              if (roomState.playing) {
+                event.target.playVideo();
+              }
+            }
+          }
+        });
+      } catch (e) {
+        console.error('Error creating YT player:', e);
+      }
+    };
+
+    createPlayer();
+  };
+
+  const playOrSetupTrack = (track: Track, isPlayingState: boolean, currentTime: number = 0, serverTimestamp: number = Date.now()) => {
+    const isYT = track.url.includes('youtube.com') || track.url.includes('youtu.be');
+    
+    if (isYT) {
+      // YouTube Playback Setup
+      audioEngineRef.current?.pause(); // stop Web Audio stream
+      audioEngineRef.current?.setTrack('');
+      
+      const ytId = getYouTubeId(track.url);
+      if (ytId) {
+        loadYouTubePlayer(ytId);
+        
+        setTimeout(() => {
+          if (ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
+            try {
+              if (isPlayingState) {
+                const nowServerTime = Date.now() + rttOffsetRef.current;
+                const timeElapsed = (nowServerTime - serverTimestamp) / 1000;
+                const targetTime = currentTime + timeElapsed;
+                ytPlayerRef.current.seekTo(targetTime, true);
+                ytPlayerRef.current.playVideo();
+              } else {
+                ytPlayerRef.current.pauseVideo();
+              }
+            } catch (e) {}
+          }
+        }, 800);
+      }
+    } else {
+      // Direct Web Audio Setup
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
+        try {
+          ytPlayerRef.current.stopVideo();
+        } catch (e) {}
+      }
+      
+      audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(track.url)}`);
+      if (isPlayingState) {
+        audioEngineRef.current?.play(serverTimestamp, 250, currentTime);
+      } else {
+        audioEngineRef.current?.pause();
+      }
+    }
   };
 
   // Start WebSocket connection
@@ -254,7 +383,7 @@ export default function App() {
           setIsDiscoverable(false); // turn off discoverable on pair success
           
           if (data.state.track) {
-            audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(data.state.track.url)}`);
+            playOrSetupTrack(data.state.track, data.state.playing, data.state.currentTime, data.state.lastUpdated);
             startVisualizer();
           }
 
@@ -333,7 +462,7 @@ export default function App() {
             lastUpdated: Date.now()
           }));
           setPlaybackTime(0);
-          audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(data.track.url)}`);
+          playOrSetupTrack(data.track, false);
           startVisualizer();
           break;
 
@@ -344,12 +473,36 @@ export default function App() {
             currentTime: data.currentTime,
             lastUpdated: data.serverTimestamp
           }));
-          audioEngineRef.current?.play(data.serverTimestamp, data.triggerDelay, data.currentTime);
+          
+          if (roomState.track) {
+            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
+              try {
+                const nowServerTime = Date.now() + rttOffsetRef.current;
+                const timeElapsed = (nowServerTime - data.serverTimestamp) / 1000;
+                const targetTime = data.currentTime + timeElapsed;
+                ytPlayerRef.current.seekTo(targetTime, true);
+                ytPlayerRef.current.playVideo();
+              } catch (e) {}
+            } else {
+              audioEngineRef.current?.play(data.serverTimestamp, data.triggerDelay, data.currentTime);
+            }
+          }
           break;
 
         case 'pause':
           setRoomState(prev => ({ ...prev, playing: false, currentTime: data.currentTime }));
-          audioEngineRef.current?.pause();
+          
+          if (roomState.track) {
+            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
+              try {
+                ytPlayerRef.current.pauseVideo();
+              } catch (e) {}
+            } else {
+              audioEngineRef.current?.pause();
+            }
+          }
           break;
 
         case 'seek':
@@ -358,7 +511,17 @@ export default function App() {
             currentTime: data.currentTime,
             lastUpdated: data.serverTimestamp
           }));
-          audioEngineRef.current?.seek(data.currentTime, data.serverTimestamp);
+          
+          if (roomState.track) {
+            const isYT = roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be');
+            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
+              try {
+                ytPlayerRef.current.seekTo(data.currentTime, true);
+              } catch (e) {}
+            } else {
+              audioEngineRef.current?.seek(data.currentTime, data.serverTimestamp);
+            }
+          }
           break;
 
         case 'channel_updated':
@@ -566,7 +729,7 @@ export default function App() {
     }
   };
 
-  // YouTube / Spotify resolves
+  // YouTube / Spotify / Direct URL resolves
   const handleUrlSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!linkInput) return;
@@ -574,6 +737,28 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
+      // Check if it is a direct audio link (ends with extension or starts with http)
+      if (linkInput.startsWith('http://') || linkInput.startsWith('https://')) {
+        const urlObj = new URL(linkInput);
+        const filename = urlObj.pathname.split('/').pop() || '';
+        const isAudioExt = /\.(mp3|m4a|wav|ogg|aac|flac|webm)(\?.*)?$/i.test(filename);
+        const isCommonAudioHost = urlObj.hostname.includes('archive.org') || urlObj.hostname.includes('soundcloud.com') || urlObj.pathname.includes('/stream') || urlObj.pathname.includes('/audio');
+        
+        if (isAudioExt || isCommonAudioHost) {
+          const directTrack: Track = {
+            url: linkInput,
+            title: decodeURIComponent(filename.split('?')[0]) || 'Direct Audio Stream',
+            artist: urlObj.hostname || 'External URL',
+            duration: 0, // Duration will be resolved dynamically when loaded in AudioEngine
+            thumbnail: 'https://images.unsplash.com/photo-1614680376593-902f74fa0d41?w=150'
+          };
+          hostSelectTrack(directTrack);
+          setLoading(false);
+          setLinkInput('');
+          return;
+        }
+      }
+
       let endpoint = '';
       if (linkInput.includes('spotify.com')) {
         endpoint = `${BACKEND_URL}/api/spotify?url=${encodeURIComponent(linkInput)}`;
@@ -1134,6 +1319,11 @@ export default function App() {
       <footer>
         AuraSync Surround. Synchronized multi-speaker acoustics via browser WebSockets.
       </footer>
+
+      {/* Hidden YouTube Iframe Player container */}
+      <div style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0.001, pointerEvents: 'none', overflow: 'hidden', top: '-10px', left: '-10px' }}>
+        <div id="yt-player-placeholder"></div>
+      </div>
     </div>
   );
 }
