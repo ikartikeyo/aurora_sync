@@ -116,15 +116,34 @@ export default function App() {
     let syncTimer: any;
     if (role === 'receiver' && roomState.playing && roomState.track) {
       syncTimer = setInterval(() => {
-        audioEngineRef.current?.syncPlaybackDrift(
-          roomState.currentTime,
-          roomState.lastUpdated,
-          rttOffsetRef.current
-        );
-      }, 2000);
+        const isYT = roomState.track && (roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be'));
+        
+        if (isYT) {
+          if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
+            try {
+              const nowServerTime = Date.now() + rttOffsetRef.current;
+              const timeElapsed = (nowServerTime - roomState.lastUpdated) / 1000;
+              const targetTime = roomState.currentTime + timeElapsed + (latencyOffset / 1000);
+              const currentYtTime = ytPlayerRef.current.getCurrentTime();
+              const drift = currentYtTime - targetTime;
+              
+              if (Math.abs(drift) > 0.1) { // 100ms drift threshold for tight sync
+                console.log(`YT drift detected (${Math.round(drift * 1000)}ms). Syncing...`);
+                ytPlayerRef.current.seekTo(targetTime, true);
+              }
+            } catch (e) {}
+          }
+        } else {
+          audioEngineRef.current?.syncPlaybackDrift(
+            roomState.currentTime,
+            roomState.lastUpdated,
+            rttOffsetRef.current
+          );
+        }
+      }, 1500); // Check every 1.5s for tighter response
     }
     return () => clearInterval(syncTimer);
-  }, [role, roomState.playing, roomState.currentTime, roomState.lastUpdated, roomState.track]);
+  }, [role, roomState.playing, roomState.currentTime, roomState.lastUpdated, roomState.track, latencyOffset]);
 
   // Check URL query parameters for auto-joining a room
   useEffect(() => {
@@ -342,7 +361,7 @@ export default function App() {
               if (isPlayingState) {
                 const nowServerTime = Date.now() + rttOffsetRef.current;
                 const timeElapsed = (nowServerTime - serverTimestamp) / 1000;
-                const targetTime = currentTime + timeElapsed;
+                const targetTime = currentTime + timeElapsed + (latencyOffset / 1000);
                 ytPlayerRef.current.seekTo(targetTime, true);
                 ytPlayerRef.current.playVideo();
               } else {
@@ -542,7 +561,7 @@ export default function App() {
               try {
                 const nowServerTime = Date.now() + rttOffsetRef.current;
                 const timeElapsed = (nowServerTime - data.serverTimestamp) / 1000;
-                const targetTime = data.currentTime + timeElapsed;
+                const targetTime = data.currentTime + timeElapsed + (latencyOffset / 1000);
                 ytPlayerRef.current.seekTo(targetTime, true);
                 ytPlayerRef.current.playVideo();
               } catch (e) {}
@@ -578,7 +597,10 @@ export default function App() {
             const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
             if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
               try {
-                ytPlayerRef.current.seekTo(data.currentTime, true);
+                const nowServerTime = Date.now() + rttOffsetRef.current;
+                const timeElapsed = (nowServerTime - data.serverTimestamp) / 1000;
+                const targetTime = data.currentTime + timeElapsed + (latencyOffset / 1000);
+                ytPlayerRef.current.seekTo(targetTime, true);
               } catch (e) {}
             } else {
               audioEngineRef.current?.seek(data.currentTime, data.serverTimestamp);
@@ -786,8 +808,22 @@ export default function App() {
 
   const commitLatencyOffset = () => {
     audioEngineRef.current?.setLatencyOffset(latencyOffset);
-    if (roomState.playing) {
-      audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
+    
+    const isYT = roomStateRef.current.track && (roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be'));
+    
+    if (isYT) {
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
+        try {
+          const nowServerTime = Date.now() + rttOffsetRef.current;
+          const timeElapsed = (nowServerTime - roomStateRef.current.lastUpdated) / 1000;
+          const targetTime = roomStateRef.current.currentTime + timeElapsed + (latencyOffset / 1000);
+          ytPlayerRef.current.seekTo(targetTime, true);
+        } catch (e) {}
+      }
+    } else {
+      if (roomStateRef.current.playing) {
+        audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
+      }
     }
   };
 
