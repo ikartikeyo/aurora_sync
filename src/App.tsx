@@ -114,20 +114,23 @@ export default function App() {
   // Sync loop for receiver drift correction
   useEffect(() => {
     let syncTimer: any;
-    if (role === 'receiver' && roomState.playing && roomState.track) {
+    if (role === 'receiver') {
       syncTimer = setInterval(() => {
-        const isYT = roomState.track && (roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be'));
+        const state = roomStateRef.current;
+        if (!state.playing || !state.track) return;
+
+        const isYT = state.track.url.includes('youtube.com') || state.track.url.includes('youtu.be');
         
         if (isYT) {
           if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
             try {
               const nowServerTime = Date.now() + rttOffsetRef.current;
-              const timeElapsed = (nowServerTime - roomState.lastUpdated) / 1000;
-              const targetTime = roomState.currentTime + timeElapsed + (latencyOffset / 1000);
+              const timeElapsed = (nowServerTime - state.lastUpdated) / 1000;
+              const targetTime = state.currentTime + timeElapsed + (latencyOffset / 1000);
               const currentYtTime = ytPlayerRef.current.getCurrentTime();
               const drift = currentYtTime - targetTime;
               
-              if (Math.abs(drift) > 0.1) { // 100ms drift threshold for tight sync
+              if (Math.abs(drift) > 1.5) { // 1.5s threshold for YouTube to prevent constant seeking and stuttering
                 console.log(`YT drift detected (${Math.round(drift * 1000)}ms). Syncing...`);
                 ytPlayerRef.current.seekTo(targetTime, true);
               }
@@ -135,15 +138,15 @@ export default function App() {
           }
         } else {
           audioEngineRef.current?.syncPlaybackDrift(
-            roomState.currentTime,
-            roomState.lastUpdated,
+            state.currentTime,
+            state.lastUpdated,
             rttOffsetRef.current
           );
         }
-      }, 1500); // Check every 1.5s for tighter response
+      }, 2000); // Check every 2s
     }
     return () => clearInterval(syncTimer);
-  }, [role, roomState.playing, roomState.currentTime, roomState.lastUpdated, roomState.track, latencyOffset]);
+  }, [role, latencyOffset]);
 
   // Check URL query parameters for auto-joining a room
   useEffect(() => {
