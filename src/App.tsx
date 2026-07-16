@@ -804,6 +804,31 @@ export default function App() {
     }));
   };
 
+  const adjustLatencyOffset = (delta: number) => {
+    setLatencyOffset(prev => {
+      const newVal = Math.max(-300, Math.min(300, prev + delta));
+      audioEngineRef.current?.setLatencyOffset(newVal);
+      
+      const isYT = roomStateRef.current.track && (roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be'));
+      
+      if (isYT) {
+        if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
+          try {
+            const nowServerTime = Date.now() + rttOffsetRef.current;
+            const timeElapsed = (nowServerTime - roomStateRef.current.lastUpdated) / 1000;
+            const targetTime = roomStateRef.current.currentTime + timeElapsed + (newVal / 1000);
+            ytPlayerRef.current.seekTo(targetTime, true);
+          } catch (e) {}
+        }
+      } else {
+        if (roomStateRef.current.playing) {
+          audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
+        }
+      }
+      return newVal;
+    });
+  };
+
   const handleLatencyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseInt(e.target.value, 10);
     setLatencyOffset(val);
@@ -1416,17 +1441,38 @@ export default function App() {
                     </div>
                     <div className="latency-value">{latencyOffset > 0 ? `+${latencyOffset}` : latencyOffset} ms</div>
                   </div>
-                  <input
-                    type="range"
-                    min="-300"
-                    max="300"
-                    step="5"
-                    value={latencyOffset}
-                    onChange={handleLatencyChange}
-                    onMouseUp={commitLatencyOffset}
-                    onTouchEnd={commitLatencyOffset}
-                    className="slider-input"
-                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', margin: '0.75rem 0' }}>
+                    <button 
+                      className="btn-secondary" 
+                      onClick={() => adjustLatencyOffset(-1)}
+                      style={{ padding: '0.25rem 0.75rem', minWidth: '36px', height: '36px', fontWeight: 'bold', fontSize: '1.2rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      title="Decrease by 1ms"
+                    >
+                      -
+                    </button>
+                    
+                    <input
+                      type="range"
+                      min="-300"
+                      max="300"
+                      step="1"
+                      value={latencyOffset}
+                      onChange={handleLatencyChange}
+                      onMouseUp={commitLatencyOffset}
+                      onTouchEnd={commitLatencyOffset}
+                      className="slider-input"
+                      style={{ flex: 1, margin: 0 }}
+                    />
+                    
+                    <button 
+                      className="btn-secondary" 
+                      onClick={() => adjustLatencyOffset(1)}
+                      style={{ padding: '0.25rem 0.75rem', minWidth: '36px', height: '36px', fontWeight: 'bold', fontSize: '1.2rem', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      title="Increase by 1ms"
+                    >
+                      +
+                    </button>
+                  </div>
                   <div className="calibration-box">
                     <p>💡 **Quick Calibrate**: If this speaker sounds **behind** the others, slide to the right (+ ms) to seek it forward. If it sounds **ahead**, slide left.</p>
                     <button className="btn-secondary" onClick={() => audioEngineRef.current?.playTestTone()} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', width: '100%', marginTop: '0.5rem' }}>
