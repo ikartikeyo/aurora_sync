@@ -225,9 +225,20 @@ export default function App() {
   };
 
   const playOrSetupTrack = (track: Track, isPlayingState: boolean, currentTime: number = 0, serverTimestamp: number = Date.now()) => {
-    const streamUrl = track.url.startsWith('/api/stream') || track.url.includes('/api/stream?url=')
-      ? track.url
-      : `${BACKEND_URL}/api/stream?url=${encodeURIComponent(track.url)}`;
+    let streamUrl: string;
+    const isStreamUrl = track.url.startsWith('/api/stream') || track.url.includes('/api/stream?url=');
+
+    if (isStreamUrl) {
+      // Search/Spotify responses can contain an absolute URL generated behind
+      // Render's proxy. Normalize that URL to the HTTPS backend configured by
+      // the frontend so Chrome does not attempt a mixed-content media request.
+      const parsed = new URL(track.url, window.location.origin);
+      const streamPath = `${parsed.pathname}${parsed.search}`;
+      streamUrl = BACKEND_URL ? `${BACKEND_URL}${streamPath}` : streamPath;
+    } else {
+      streamUrl = `${BACKEND_URL}/api/stream?url=${encodeURIComponent(track.url)}`;
+    }
+
     audioEngineRef.current?.setTrack(streamUrl);
     if (isPlayingState) {
       audioEngineRef.current?.play(serverTimestamp, 250, currentTime);
