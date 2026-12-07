@@ -22,9 +22,25 @@ export class AudioEngine {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     this.ctx = new AudioContextClass();
 
-    this.audio = new Audio(this.streamUrl);
+    // Set crossOrigin before assigning src. Assigning the URL in the Audio
+    // constructor can start a request before CORS mode is configured; when
+    // that element is connected to Web Audio, browsers may then output silence.
+    this.audio = new Audio();
     this.audio.crossOrigin = 'anonymous';
     this.audio.preload = 'auto';
+
+    this.audio.addEventListener('error', () => {
+      const mediaError = this.audio?.error;
+      console.error('[AudioEngine] media error:', {
+        code: mediaError?.code,
+        message: mediaError?.message,
+        src: this.audio?.currentSrc || this.audio?.src
+      });
+    });
+
+    if (this.streamUrl) {
+      this.audio.src = this.streamUrl;
+    }
 
     this.source = this.ctx.createMediaElementSource(this.audio);
     this.panner = this.ctx.createStereoPanner();
