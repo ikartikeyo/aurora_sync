@@ -3,11 +3,11 @@ import { AudioEngine } from './AudioEngine';
 import type { Track, Receiver, RoomState, ChannelType } from './types';
 
 const BACKEND_URL = import.meta.env.PROD 
-  ? 'https://aurora-backend-a2n7.onrender.com' 
+  ? 'https://aurora-backend-uh5v.onrender.com' 
   : ''; // relative path proxied in dev
 
 const WS_BACKEND_URL = import.meta.env.PROD 
-  ? 'wss://aurora-backend-a2n7.onrender.com/socket' 
+  ? 'wss://aurora-backend-uh5v.onrender.com/socket' 
   : null; // dynamic fallback in dev
 
 export default function App() {
@@ -52,6 +52,8 @@ export default function App() {
   const [latencyOffset, setLatencyOffset] = useState<number>(0);
   const [localDevices, setLocalDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedLocalSink, setSelectedLocalSink] = useState<string>('');
+  const [btSpeakerName, setBtSpeakerName] = useState<string | null>(null);
+  const [btSinkId, setBtSinkId] = useState<string>('');
   
   // Search & Links
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -60,6 +62,7 @@ export default function App() {
   
   // Interface Helpers
   const [loading, setLoading] = useState<boolean>(false);
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [playbackTime, setPlaybackTime] = useState<number>(0);
   const [audioActivated, setAudioActivated] = useState<boolean>(false);
@@ -67,7 +70,6 @@ export default function App() {
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
   const audioEngineRef = useRef<AudioEngine | null>(null);
-  const ytPlayerRef = useRef<any>(null);
   const rttOffsetRef = useRef<number>(0);
   const pingIntervalRef = useRef<any>(null);
   const scanIntervalRef = useRef<any>(null);
@@ -119,30 +121,11 @@ export default function App() {
         const state = roomStateRef.current;
         if (!state.playing || !state.track) return;
 
-        const isYT = state.track.url.includes('youtube.com') || state.track.url.includes('youtu.be');
-        
-        if (isYT) {
-          if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
-            try {
-              const nowServerTime = Date.now() + rttOffsetRef.current;
-              const timeElapsed = (nowServerTime - state.lastUpdated) / 1000;
-              const targetTime = state.currentTime + timeElapsed + (latencyOffset / 1000);
-              const currentYtTime = ytPlayerRef.current.getCurrentTime();
-              const drift = currentYtTime - targetTime;
-              
-              if (Math.abs(drift) > 1.5) { // 1.5s threshold for YouTube to prevent constant seeking and stuttering
-                console.log(`YT drift detected (${Math.round(drift * 1000)}ms). Syncing...`);
-                ytPlayerRef.current.seekTo(targetTime, true);
-              }
-            } catch (e) {}
-          }
-        } else {
-          audioEngineRef.current?.syncPlaybackDrift(
-            state.currentTime,
-            state.lastUpdated,
-            rttOffsetRef.current
-          );
-        }
+        audioEngineRef.current?.syncPlaybackDrift(
+          state.currentTime,
+          state.lastUpdated,
+          rttOffsetRef.current
+        );
       }, 2000); // Check every 2s
     }
     return () => clearInterval(syncTimer);
@@ -162,14 +145,6 @@ export default function App() {
   useEffect(() => {
     audioEngineRef.current = new AudioEngine();
 
-    // Load YouTube API script dynamically
-    if (!(window as any).YT) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      const firstScriptTag = document.getElementsByTagName('script')[0];
-      firstScriptTag.parentNode?.insertBefore(tag, firstScriptTag);
-    }
-
     return () => {
       audioEngineRef.current?.destroy();
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
@@ -188,8 +163,7 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const isYT = roomState.track && (roomState.track.url.includes('youtube.com') || roomState.track.url.includes('youtu.be'));
-    const analyser = !isYT ? audioEngineRef.current?.getAnalyser() : null;
+    const analyser = audioEngineRef.current?.getAnalyser();
 
     let bufferLength = 64;
     let dataArray = new Uint8Array(bufferLength);
@@ -241,153 +215,24 @@ export default function App() {
     draw();
   };
 
-  const getYouTubeId = (url: string) => {
-    const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-    const match = url.match(regExp);
-    return (match && match[2].length === 11) ? match[2] : null;
-  };
-
   const activateAudioSystem = () => {
     // 1. Initialize and resume Web Audio Context
-    audioEngineRef.current?.init();
-    const audio = audioEngineRef.current?.getAudioElement();
-    if (audio) {
-      audio.play().catch(() => {});
-      audio.pause();
-    }
-
-    // 2. Unmute and unlock the YouTube Player inside this user gesture handler
-    if (ytPlayerRef.current) {
-      try {
-        ytPlayerRef.current.unMute();
-        ytPlayerRef.current.setVolume(100);
-        
-        if (roomStateRef.current.playing) {
-          ytPlayerRef.current.playVideo();
-        } else {
-          ytPlayerRef.current.playVideo();
-          setTimeout(() => {
-            ytPlayerRef.current.pauseVideo();
-          }, 150);
-        }
-      } catch (e) {
-        console.warn('Error unlocking YT player:', e);
-      }
-    }
+    audioEngineRef.current?.activate().catch((err) => {
+      console.warn('Unable to activate browser audio:', err);
+    });
 
     setAudioActivated(true);
   };
 
-  const loadYouTubePlayer = (videoId: string) => {
-    if (ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === 'function') {
-      try {
-        // Load video muted by default if the user hasn't activated the audio system yet
-        if (!audioActivatedRef.current) {
-          ytPlayerRef.current.mute();
-        } else {
-          ytPlayerRef.current.unMute();
-          ytPlayerRef.current.setVolume(100);
-        }
-        ytPlayerRef.current.loadVideoById(videoId);
-        ytPlayerRef.current.pauseVideo();
-        return;
-      } catch (e) {
-        console.warn('Failed to load video by id, recreating player', e);
-      }
-    }
-
-    // Recreate the placeholder div inside its wrapper container to ensure it exists
-    const container = document.getElementById('yt-player-container');
-    if (container) {
-      container.innerHTML = '<div id="yt-player-placeholder"></div>';
-    }
-
-    const createPlayer = () => {
-      if (!(window as any).YT || !(window as any).YT.Player) {
-        setTimeout(createPlayer, 100);
-        return;
-      }
-
-      try {
-        ytPlayerRef.current = new (window as any).YT.Player('yt-player-placeholder', {
-          videoId: videoId,
-          playerVars: {
-            autoplay: 1, // autoplay: 1 to start buffering
-            mute: audioActivatedRef.current ? 0 : 1, // mute if not activated to avoid autoplay block
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            rel: 0,
-            showinfo: 0,
-            iv_load_policy: 3
-          },
-          events: {
-            onReady: (event: any) => {
-              console.log('YT Player ready');
-              if (audioActivatedRef.current) {
-                event.target.unMute();
-                event.target.setVolume(100);
-              } else {
-                event.target.mute();
-              }
-              if (roomStateRef.current.playing) {
-                event.target.playVideo();
-              } else {
-                event.target.pauseVideo();
-              }
-            }
-          }
-        });
-      } catch (e) {
-        console.error('Error creating YT player:', e);
-      }
-    };
-
-    createPlayer();
-  };
-
   const playOrSetupTrack = (track: Track, isPlayingState: boolean, currentTime: number = 0, serverTimestamp: number = Date.now()) => {
-    const isYT = track.url.includes('youtube.com') || track.url.includes('youtu.be');
-    
-    if (isYT) {
-      // YouTube Playback Setup
-      audioEngineRef.current?.pause(); // stop Web Audio stream
-      audioEngineRef.current?.setTrack('');
-      
-      const ytId = getYouTubeId(track.url);
-      if (ytId) {
-        loadYouTubePlayer(ytId);
-        
-        setTimeout(() => {
-          if (ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
-            try {
-              if (isPlayingState) {
-                const nowServerTime = Date.now() + rttOffsetRef.current;
-                const timeElapsed = (nowServerTime - serverTimestamp) / 1000;
-                const targetTime = currentTime + timeElapsed + (latencyOffset / 1000);
-                ytPlayerRef.current.seekTo(targetTime, true);
-                ytPlayerRef.current.playVideo();
-              } else {
-                ytPlayerRef.current.pauseVideo();
-              }
-            } catch (e) {}
-          }
-        }, 800);
-      }
+    const streamUrl = track.url.startsWith('/api/stream') || track.url.includes('/api/stream?url=')
+      ? track.url
+      : `${BACKEND_URL}/api/stream?url=${encodeURIComponent(track.url)}`;
+    audioEngineRef.current?.setTrack(streamUrl);
+    if (isPlayingState) {
+      audioEngineRef.current?.play(serverTimestamp, 250, currentTime);
     } else {
-      // Direct Web Audio Setup
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.stopVideo === 'function') {
-        try {
-          ytPlayerRef.current.stopVideo();
-        } catch (e) {}
-      }
-      
-      audioEngineRef.current?.setTrack(`${BACKEND_URL}/api/stream?url=${encodeURIComponent(track.url)}`);
-      if (isPlayingState) {
-        audioEngineRef.current?.play(serverTimestamp, 250, currentTime);
-      } else {
-        audioEngineRef.current?.pause();
-      }
+      audioEngineRef.current?.pause();
     }
   };
 
@@ -409,14 +254,10 @@ export default function App() {
       audioEngineRef.current?.init();
 
       if (isHostRole) {
-        if (!autoScan) {
-          ws.send(JSON.stringify({ type: 'create_room' }));
-        } else {
-          // If we are host and did a "Scan first", we don't immediately create a room.
-          // The room will be created automatically once we successfully pair with a device!
-          setLoading(false);
-          startDiscoveryScanning();
-        }
+        // Create the room before scanning so the host can queue and play music
+        // even when no receiver has been paired yet.
+        ws.send(JSON.stringify({ type: 'create_room' }));
+        if (autoScan) startDiscoveryScanning();
       } else {
         // If receiver has a room code, join it. If not, they wait in discoverable pairing mode
         if (code) {
@@ -473,7 +314,7 @@ export default function App() {
 
           setPlaybackTime(data.state.currentTime);
           setLoading(false);
-          enumerateDevices();
+          enumerateDevices(); // populate output device list on join
           break;
 
         case 'pong': {
@@ -547,6 +388,11 @@ export default function App() {
           }));
           setPlaybackTime(0);
           playOrSetupTrack(data.track, false);
+          if (audioActivatedRef.current) {
+            audioEngineRef.current?.activate().catch((err) => {
+              console.warn('Unable to prepare the selected track for playback:', err);
+            });
+          }
           startVisualizer();
           break;
 
@@ -559,34 +405,14 @@ export default function App() {
           }));
           
           if (roomStateRef.current.track) {
-            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
-            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.playVideo === 'function') {
-              try {
-                const nowServerTime = Date.now() + rttOffsetRef.current;
-                const timeElapsed = (nowServerTime - data.serverTimestamp) / 1000;
-                const targetTime = data.currentTime + timeElapsed + (latencyOffset / 1000);
-                ytPlayerRef.current.seekTo(targetTime, true);
-                ytPlayerRef.current.playVideo();
-              } catch (e) {}
-            } else {
-              audioEngineRef.current?.play(data.serverTimestamp, data.triggerDelay, data.currentTime);
-            }
+            audioEngineRef.current?.play(data.serverTimestamp, data.triggerDelay, data.currentTime);
           }
           break;
 
         case 'pause':
           setRoomState(prev => ({ ...prev, playing: false, currentTime: data.currentTime }));
           
-          if (roomStateRef.current.track) {
-            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
-            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === 'function') {
-              try {
-                ytPlayerRef.current.pauseVideo();
-              } catch (e) {}
-            } else {
-              audioEngineRef.current?.pause();
-            }
-          }
+          if (roomStateRef.current.track) audioEngineRef.current?.pause();
           break;
 
         case 'seek':
@@ -596,19 +422,7 @@ export default function App() {
             lastUpdated: data.serverTimestamp
           }));
           
-          if (roomStateRef.current.track) {
-            const isYT = roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be');
-            if (isYT && ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
-              try {
-                const nowServerTime = Date.now() + rttOffsetRef.current;
-                const timeElapsed = (nowServerTime - data.serverTimestamp) / 1000;
-                const targetTime = data.currentTime + timeElapsed + (latencyOffset / 1000);
-                ytPlayerRef.current.seekTo(targetTime, true);
-              } catch (e) {}
-            } else {
-              audioEngineRef.current?.seek(data.currentTime, data.serverTimestamp);
-            }
-          }
+          if (roomStateRef.current.track) audioEngineRef.current?.seek(data.currentTime, data.serverTimestamp);
           break;
 
         case 'channel_updated':
@@ -744,10 +558,19 @@ export default function App() {
     setPlaybackTime(0);
     setSearchResults([]);
     setLinkInput('');
+    setBtSinkId('');
+    setBtSpeakerName(null);
+    setSelectedLocalSink('');
+    setLocalDevices([]);
   };
 
   // Host Sync Actions
   const hostSelectTrack = (track: Track) => {
+    // Prepare both output elements during the queue click user gesture.
+    playOrSetupTrack(track, false);
+    void audioEngineRef.current?.activate().catch((err) => {
+      console.warn('Unable to unlock audio for the selected track:', err);
+    });
     wsRef.current?.send(JSON.stringify({
       type: 'select_track',
       track
@@ -757,6 +580,9 @@ export default function App() {
   };
 
   const hostPlay = () => {
+    void audioEngineRef.current?.activate().catch((err) => {
+      console.warn('Unable to unlock audio for playback:', err);
+    });
     wsRef.current?.send(JSON.stringify({
       type: 'play',
       currentTime: playbackTime
@@ -808,22 +634,9 @@ export default function App() {
     setLatencyOffset(prev => {
       const newVal = Math.max(-300, Math.min(300, prev + delta));
       audioEngineRef.current?.setLatencyOffset(newVal);
-      
-      const isYT = roomStateRef.current.track && (roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be'));
-      
-      if (isYT) {
-        if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
-          try {
-            const nowServerTime = Date.now() + rttOffsetRef.current;
-            const timeElapsed = (nowServerTime - roomStateRef.current.lastUpdated) / 1000;
-            const targetTime = roomStateRef.current.currentTime + timeElapsed + (newVal / 1000);
-            ytPlayerRef.current.seekTo(targetTime, true);
-          } catch (e) {}
-        }
-      } else {
-        if (roomStateRef.current.playing) {
-          audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
-        }
+
+      if (roomStateRef.current.playing) {
+        audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
       }
       return newVal;
     });
@@ -836,34 +649,22 @@ export default function App() {
 
   const commitLatencyOffset = () => {
     audioEngineRef.current?.setLatencyOffset(latencyOffset);
-    
-    const isYT = roomStateRef.current.track && (roomStateRef.current.track.url.includes('youtube.com') || roomStateRef.current.track.url.includes('youtu.be'));
-    
-    if (isYT) {
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
-        try {
-          const nowServerTime = Date.now() + rttOffsetRef.current;
-          const timeElapsed = (nowServerTime - roomStateRef.current.lastUpdated) / 1000;
-          const targetTime = roomStateRef.current.currentTime + timeElapsed + (latencyOffset / 1000);
-          ytPlayerRef.current.seekTo(targetTime, true);
-        } catch (e) {}
-      }
-    } else {
-      if (roomStateRef.current.playing) {
-        audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
-      }
+
+    if (roomStateRef.current.playing) {
+      audioEngineRef.current?.seek(playbackTime, Date.now() - rttOffsetRef.current);
     }
   };
 
-  // YouTube / Spotify / Direct URL resolves
   const handleUrlSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!linkInput) return;
 
-    setLoading(true);
+    void audioEngineRef.current?.activate().catch((err) => {
+      console.warn('Unable to unlock audio from the Load action:', err);
+    });
+    setSearchLoading(true);
     setError(null);
     try {
-      // Check if it is a direct audio link (ends with extension or starts with http)
       if (linkInput.startsWith('http://') || linkInput.startsWith('https://')) {
         const urlObj = new URL(linkInput);
         const filename = urlObj.pathname.split('/').pop() || '';
@@ -875,11 +676,10 @@ export default function App() {
             url: linkInput,
             title: decodeURIComponent(filename.split('?')[0]) || 'Direct Audio Stream',
             artist: urlObj.hostname || 'External URL',
-            duration: 0, // Duration will be resolved dynamically when loaded in AudioEngine
+            duration: 0,
             thumbnail: 'https://images.unsplash.com/photo-1614680376593-902f74fa0d41?w=150'
           };
           hostSelectTrack(directTrack);
-          setLoading(false);
           setLinkInput('');
           return;
         }
@@ -888,8 +688,6 @@ export default function App() {
       let endpoint = '';
       if (linkInput.includes('spotify.com')) {
         endpoint = `${BACKEND_URL}/api/spotify?url=${encodeURIComponent(linkInput)}`;
-      } else if (linkInput.includes('youtube.com') || linkInput.includes('youtu.be')) {
-        endpoint = `${BACKEND_URL}/api/search?q=${encodeURIComponent(linkInput)}`;
       } else {
         endpoint = `${BACKEND_URL}/api/search?q=${encodeURIComponent(linkInput)}`;
       }
@@ -900,21 +698,18 @@ export default function App() {
       if (data.error) {
         setError(data.error);
       } else if (data.videos && data.videos.length > 0) {
-        if (linkInput.includes('youtube.com') || linkInput.includes('youtu.be')) {
-          hostSelectTrack(data.videos[0]);
-        } else {
-          setSearchResults(data.videos);
-        }
+        // Always show results list — let user pick, even for YouTube URLs
+        setSearchResults(data.videos);
       } else if (data.title) {
         hostSelectTrack(data);
       } else {
-        setError('No search results found');
+        setError('No results found');
       }
     } catch (err) {
       console.error(err);
-      setError('Failed to resolve link. Please check network.');
+      setError('Failed to load. Check network.');
     } finally {
-      setLoading(false);
+      setSearchLoading(false);
       setLinkInput('');
     }
   };
@@ -923,7 +718,7 @@ export default function App() {
     e.preventDefault();
     if (!searchQuery) return;
 
-    setLoading(true);
+    setSearchLoading(true);
     setError(null);
     try {
       const res = await fetch(`${BACKEND_URL}/api/search?q=${encodeURIComponent(searchQuery)}`);
@@ -937,34 +732,66 @@ export default function App() {
       console.error(err);
       setError('Search failed');
     } finally {
-      setLoading(false);
+      setSearchLoading(false);
     }
   };
 
-  // Enumerate speaker outputs
+  // Enumerate speaker outputs — must be called after a user gesture for mic permission
   const enumerateDevices = async () => {
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-        stream.getTracks().forEach(track => track.stop());
-      }).catch(() => {});
+      // Chrome requires mic permission before it reveals real device labels
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+      if (stream) stream.getTracks().forEach(t => t.stop());
 
       const devices = await navigator.mediaDevices.enumerateDevices();
       const outputs = devices.filter(d => d.kind === 'audiooutput');
       setLocalDevices(outputs);
-      if (outputs.length > 0) {
-        setSelectedLocalSink(outputs[0].deviceId);
-      }
+      return outputs;
     } catch (err) {
-      console.warn('Speaker enumeration not supported or permission denied', err);
+      console.warn('Speaker enumeration failed', err);
+      return [];
     }
   };
 
-  const changeLocalAudioSink = async (deviceId: string) => {
+  // Route the MAIN audio element (laptop speaker) to a chosen output
+  const changeLocalAudioSink = async (deviceId: string, label: string) => {
     setSelectedLocalSink(deviceId);
-    const success = await audioEngineRef.current?.setSinkDevice(deviceId);
-    if (!success) {
-      setError('Could not map audio output device locally.');
+    if (!audioEngineRef.current) return;
+    try {
+      const routed = await audioEngineRef.current.setSinkDevice(deviceId);
+      if (routed) {
+        console.log('Main audio routed to:', label);
+      } else {
+        setError('Audio output selection is not supported in this browser.');
+      }
+    } catch (err: any) {
+      setError('Failed to route main audio: ' + err.message);
     }
+  };
+
+  // Connect BT speaker as a SECOND parallel output (mirrors same stream)
+  const connectBTSpeaker = async (deviceId: string, label: string) => {
+    if (!audioEngineRef.current) return;
+    // Do NOT call init() here — setBTSink uses a plain Audio element
+    // outside the Web Audio graph. init() is not needed for setSinkId.
+    const ok = await audioEngineRef.current.setBTSink(deviceId);
+    if (ok) {
+      setBtSinkId(deviceId);
+      setBtSpeakerName(label);
+    } else {
+      const hasSinkId = typeof (document.createElement('audio') as any).setSinkId === 'function';
+      if (!hasSinkId) {
+        setError('setSinkId not supported in this browser. Use Chrome 110+ on desktop.');
+      } else {
+        setError(`Could not route to "${label}". Check browser console (F12) for the exact error. Common fix: serve the app over https:// or localhost.`);
+      }
+    }
+  };
+
+  const disconnectBTSpeaker = () => {
+    audioEngineRef.current?.removeBTSink();
+    setBtSinkId('');
+    setBtSpeakerName(null);
   };
 
   const formatTime = (seconds: number) => {
@@ -1119,7 +946,9 @@ export default function App() {
                     value={linkInput}
                     onChange={(e) => setLinkInput(e.target.value)}
                   />
-                  <button type="submit" className="btn-primary">Load</button>
+                  <button type="submit" className="btn-primary" disabled={searchLoading}>
+                    {searchLoading ? '...' : 'Load'}
+                  </button>
                 </div>
               </form>
 
@@ -1133,7 +962,9 @@ export default function App() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
-                  <button type="submit" className="btn-secondary">Search</button>
+                  <button type="submit" className="btn-secondary" disabled={searchLoading}>
+                    {searchLoading ? '...' : 'Search'}
+                  </button>
                 </div>
               </form>
 
@@ -1195,23 +1026,73 @@ export default function App() {
               </div>
             )}
 
-            {/* Local speaker sink mapping */}
+            {/* Panel 1: Laptop Speaker (main sink) */}
             <div className="glass-panel panel-card">
-              <h2 className="card-title">Local Audio Routing</h2>
+              <h2 className="card-title">💻 Laptop Speaker</h2>
               <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '-0.75rem', marginBottom: '1.25rem' }}>
-                If you have multiple local Bluetooth speakers paired with this host computer, map them below.
+                This is your laptop's built-in or default output. Audio plays here by default.
               </p>
-              <button className="btn-secondary" onClick={enumerateDevices} style={{ width: '100%' }}>
-                Scan Local Outputs
+              <button className="btn-secondary" onClick={enumerateDevices} style={{ width: '100%', marginBottom: '0.75rem' }}>
+                🔍 Scan Audio Outputs
               </button>
-              
-              {localDevices.length > 0 && (
+              {localDevices.length > 0 ? (
                 <div className="local-device-list">
                   {localDevices.map((device, i) => (
-                    <div key={i} className={`local-device-item ${selectedLocalSink === device.deviceId ? 'mapped' : ''}`}>
-                      <span style={{ fontWeight: 'bold' }}>{device.label || `Speaker ${i+1}`}</span>
-                      <button className="btn-primary" style={{ padding: '0.3rem 0.8rem', fontSize: '0.8rem' }} onClick={() => changeLocalAudioSink(device.deviceId)}>
-                        {selectedLocalSink === device.deviceId ? 'Mapped' : 'Route Here'}
+                    <div key={device.deviceId} className={`local-device-item ${selectedLocalSink === device.deviceId ? 'mapped' : ''}`}>
+                      <div>
+                        <span style={{ fontWeight: 'bold', display: 'block' }}>{device.label || `Output ${i + 1}`}</span>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{device.deviceId.slice(0, 24)}...</span>
+                      </div>
+                      <button
+                        className={selectedLocalSink === device.deviceId ? 'btn-secondary' : 'btn-primary'}
+                        style={{ padding: '0.3rem 0.8rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                        onClick={() => changeLocalAudioSink(device.deviceId, device.label || `Output ${i + 1}`)}
+                        disabled={btSinkId === device.deviceId}
+                      >
+                        {selectedLocalSink === device.deviceId ? 'Active ✓' : 'Set as Main'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center', marginTop: '0.5rem' }}>
+                  Click "Scan Audio Outputs" — allow mic permission so Chrome reveals device names.
+                </p>
+              )}
+            </div>
+
+            {/* Panel 2: Bluetooth Speaker (parallel second output) */}
+            <div className="glass-panel panel-card" style={{ borderColor: btSpeakerName ? 'var(--accent-cyan)' : undefined }}>
+              <h2 className="card-title">🔵 Bluetooth Speaker (Parallel)</h2>
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '-0.75rem', marginBottom: '1.25rem' }}>
+                Select your HBT100 or any BT speaker paired in Windows. It will play the <strong>same audio simultaneously</strong> alongside your laptop speaker.
+              </p>
+
+              {btSpeakerName ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(0,242,254,0.05)', border: '1px solid var(--accent-cyan)', borderRadius: '10px', padding: '0.75rem 1rem', marginBottom: '0.75rem' }}>
+                  <span style={{ color: 'var(--accent-cyan)', fontWeight: 'bold' }}>✅ {btSpeakerName}</span>
+                  <button className="btn-secondary" style={{ padding: '0.3rem 0.8rem', fontSize: '0.8rem' }} onClick={disconnectBTSpeaker}>Disconnect</button>
+                </div>
+              ) : (
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center', marginBottom: '0.75rem' }}>
+                  No BT speaker connected. Scan outputs above then click "Add as BT" next to your speaker.
+                </p>
+              )}
+
+              {localDevices.length > 0 && (
+                <div className="local-device-list">
+                  {localDevices.filter(d => d.deviceId !== 'default' && d.deviceId !== 'communications').map((device, i) => (
+                    <div key={device.deviceId} className={`local-device-item ${btSinkId === device.deviceId ? 'mapped' : ''}`}>
+                      <div>
+                        <span style={{ fontWeight: 'bold', display: 'block' }}>{device.label || `Output ${i + 1}`}</span>
+                      </div>
+                      <button
+                        className={btSinkId === device.deviceId ? 'btn-secondary' : 'btn-primary'}
+                        style={{ padding: '0.3rem 0.8rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                        onClick={() => btSinkId === device.deviceId ? disconnectBTSpeaker() : connectBTSpeaker(device.deviceId, device.label || `Output ${i + 1}`)}
+                        disabled={selectedLocalSink === device.deviceId}
+                      >
+                        {btSinkId === device.deviceId ? 'BT Active ✓' : 'Add as BT'}
                       </button>
                     </div>
                   ))}
@@ -1490,10 +1371,6 @@ export default function App() {
         AuraSync Surround. Synchronized multi-speaker acoustics via browser WebSockets.
       </footer>
 
-      {/* Hidden YouTube Iframe Player container */}
-      <div id="yt-player-container" style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0.001, pointerEvents: 'none', overflow: 'hidden', top: '-10px', left: '-10px' }}>
-        <div id="yt-player-placeholder"></div>
-      </div>
     </div>
   );
 }

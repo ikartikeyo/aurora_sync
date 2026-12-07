@@ -1,19 +1,21 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
   server: {
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        target: 'https://aurora-backend-uh5v.onrender.com',
         changeOrigin: true
       },
       '/socket': {
-        target: 'ws://localhost:3001',
-        ws: true
+        target: 'wss://aurora-backend-uh5v.onrender.com',
+        ws: true,
+        configure: (proxy) => {
+          proxy.on('error', () => {}) // suppress ECONNRESET noise when backend restarts
+        }
       }
     }
   }
