@@ -66,8 +66,12 @@ export class AudioEngine {
     this.init();
     if (!this.ctx) return;
 
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       await this.ctx.resume();
+    }
+
+    if (this.ctx.state !== 'running') {
+      throw new Error(`AudioContext is ${this.ctx.state} after resume`);
     }
   }
 
@@ -130,11 +134,16 @@ export class AudioEngine {
     console.log('[AudioEngine] setTrack | url:', url, '| audio:', !!this.audio, '| btAudio:', !!this.btAudio);
   }
 
-  public play(serverStartTime: number, triggerDelay: number, hostTime: number) {
+  public async play(serverStartTime: number, triggerDelay: number, hostTime: number): Promise<void> {
     if (!this.audio || !this.ctx) this.init();
     if (!this.audio || !this.ctx) return;
 
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      await this.ctx.resume();
+    }
+    if (this.ctx.state !== 'running') {
+      throw new Error(`AudioContext is ${this.ctx.state} after resume`);
+    }
 
     const nowServerTime = Date.now();
     const timeElapsed = (nowServerTime - serverStartTime) / 1000;

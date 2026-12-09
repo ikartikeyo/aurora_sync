@@ -216,12 +216,17 @@ export default function App() {
   };
 
   const activateAudioSystem = () => {
-    // 1. Initialize and resume Web Audio Context
-    audioEngineRef.current?.activate().catch((err) => {
-      console.warn('Unable to activate browser audio:', err);
-    });
+    const audioEngine = audioEngineRef.current;
+    if (!audioEngine) return;
 
-    setAudioActivated(true);
+    void audioEngine.activate().then(() => {
+      setAudioActivated(true);
+      setError(null);
+    }).catch((err) => {
+      setAudioActivated(false);
+      console.error('Unable to activate browser audio:', err);
+      setError('Unable to activate browser audio. Please try again.');
+    });
   };
 
   const playOrSetupTrack = (track: Track, isPlayingState: boolean, currentTime: number = 0, serverTimestamp: number = Date.now()) => {
@@ -241,7 +246,12 @@ export default function App() {
 
     audioEngineRef.current?.setTrack(streamUrl);
     if (isPlayingState) {
-      audioEngineRef.current?.play(serverTimestamp, 250, currentTime);
+      const audioEngine = audioEngineRef.current;
+      if (audioEngine) {
+        void audioEngine.play(serverTimestamp, 250, currentTime).catch((err) => {
+          console.error('[AudioEngine] playback failed:', err);
+        });
+      }
     } else {
       audioEngineRef.current?.pause();
     }
@@ -416,7 +426,12 @@ export default function App() {
           }));
           
           if (roomStateRef.current.track) {
-            audioEngineRef.current?.play(data.serverTimestamp, data.triggerDelay, data.currentTime);
+            const audioEngine = audioEngineRef.current;
+            if (audioEngine) {
+              void audioEngine.play(data.serverTimestamp, data.triggerDelay, data.currentTime).catch((err) => {
+                console.error('[AudioEngine] playback failed:', err);
+              });
+            }
           }
           break;
 
