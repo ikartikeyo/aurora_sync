@@ -125,7 +125,11 @@ export class AudioEngine {
       this.audio.pause();
       this.audio.src = url;
       this.audio.load();
-      if (wasPlaying) this.audio.play().catch(console.error);
+      if (wasPlaying) {
+        void this.waitForMediaReady(this.audio)
+          .then(() => this.audio?.play())
+          .catch(err => console.error('[AudioEngine] main track load failed:', err));
+      }
     }
     if (this.btAudio) {
       this.btAudio.src = url;
@@ -152,16 +156,63 @@ export class AudioEngine {
 
     console.log('[AudioEngine] play | src:', this.audio.src, '| btSrc:', this.btAudio?.src, '| target:', targetAudioTime.toFixed(2), '| triggerMs:', triggerInMs);
 
-    setTimeout(() => {
-      if (!this.audio) return;
-      this.audio.currentTime = Math.max(0, targetAudioTime);
-      this.audio.play().catch(err => console.error('[AudioEngine] main play failed:', err));
+    await new Promise<void>(resolve => window.setTimeout(resolve, triggerInMs));
 
-      if (this.btAudio) {
+    const mainAudio = this.audio;
+    if (!mainAudio) return;
+
+    // A streamed response has no metadata until yt-dlp has produced the
+    // first bytes. Waiting here prevents a premature play() from turning a
+    // transient loading state into a misleading NotSupportedError.
+    await this.waitForMediaReady(mainAudio);
+    mainAudio.currentTime = Math.max(0, targetAudioTime);
+    await mainAudio.play();
+
+    if (this.btAudio) {
+      try {
+        await this.waitForMediaReady(this.btAudio);
         this.btAudio.currentTime = Math.max(0, targetAudioTime);
-        this.btAudio.play().catch(err => console.error('[AudioEngine] btAudio play failed:', err));
+        await this.btAudio.play();
+      } catch (err) {
+        console.error('[AudioEngine] btAudio play failed:', err);
       }
-    }, triggerInMs);
+    }
+  }
+
+  private waitForMediaReady(audio: HTMLAudioElement, timeoutMs = 20000): Promise<void> {
+    if (audio.error) {
+      return Promise.reject(audio.error);
+    }
+    if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve, reject) => {
+      let timeoutId: number | undefined;
+
+      const cleanup = () => {
+        audio.removeEventListener('loadedmetadata', onReady);
+        audio.removeEventListener('canplay', onReady);
+        audio.removeEventListener('error', onError);
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        reject(audio.error || new Error('Audio stream failed to load'));
+      };
+
+      audio.addEventListener('loadedmetadata', onReady, { once: true });
+      audio.addEventListener('canplay', onReady, { once: true });
+      audio.addEventListener('error', onError, { once: true });
+      timeoutId = window.setTimeout(() => {
+        cleanup();
+        reject(new Error(`Audio stream did not become playable within ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
   }
 
   public pause() {
